@@ -8,6 +8,7 @@ import type { WorkDayDoc } from '../src/db/client.ts';
 import { createLogger } from '../src/lib/logger.ts';
 import { RateLimiter } from '../src/lib/rateLimit.ts';
 import * as R from '../src/openapi/responses.ts';
+import { REFRESH_REUSE_GRACE_MS } from '../src/services/sessions.ts';
 import { openTestDb, SKIP_REASON, type TestDb } from './db.ts';
 import { createFakeIdp } from './fakeIdp.ts';
 import { config, json, startTestServer } from './helpers.ts';
@@ -131,6 +132,9 @@ describe('Tích hợp MongoDB', { skip }, () => {
     const refresh = (refreshToken: string) => call('POST', '/v1/auth/refresh', undefined, { refreshToken });
     const logout = (body: unknown) => call('POST', '/v1/auth/logout', undefined, body);
     const uniqueName = () => `dev-${randomUUID().slice(0, 8)}`;
+    /** Giả lập thời gian trôi: lùi mốc xoay vòng của các phiên đã dùng */
+    const ageSessions = (userId: string, ms: number) =>
+      db.cols.sessions.updateMany({ userId, rotatedAt: { $ne: null } }, { $set: { rotatedAt: new Date(Date.now() - ms) } });
 
     test('collection sessions có index TTL và index theo người dùng', async () => {
       const names = (await db.cols.sessions.indexes()).map((i) => i.name);
@@ -138,19 +142,44 @@ describe('Tích hợp MongoDB', { skip }, () => {
       assert.ok(names.includes('user_sessions'));
     });
 
-    test('xoay vòng: refresh liên tiếp đều được, token cũ bị từ chối', async () => {
-      const a = (await devLogin(uniqueName())).refreshToken;
+    test('xoay vòng: refresh liên tiếp đều được, token cũ quá hạn gửi lại bị từ chối', async () => {
+      const login = await devLogin(uniqueName());
+      const a = login.refreshToken;
       const r1 = await refresh(a);
       assert.equal(r1.status, 200);
       const r2 = await refresh(r1.body.refreshToken);
       assert.equal(r2.status, 200);
       assert.equal(Object.keys(r2.body).sort().join(), 'accessToken,expiresIn,refreshToken');
+      await ageSessions(login.user.id, REFRESH_REUSE_GRACE_MS + 1_000);
       assert.equal((await refresh(a)).status, 401);
     });
 
-    test('dùng lại token đã xoay vòng thì thu hồi mọi phiên, kể cả token mới', async () => {
+    test('app không nhận được phản hồi refresh: gửi lại token cũ ngay thì được cặp mới, máy khác không bị đăng xuất', async () => {
+      const name = uniqueName();
+      const phone = await devLogin(name);
+      const tablet = await devLogin(name);
+      assert.equal((await refresh(phone.refreshToken)).status, 200); // coi như phản hồi này bị mất
+      await ageSessions(phone.user.id, REFRESH_REUSE_GRACE_MS - 10_000);
+
+      const retry = await refresh(phone.refreshToken);
+      assert.equal(retry.status, 200);
+      assert.equal((await call('GET', '/v1/me', retry.body.accessToken)).status, 200);
+      assert.equal((await refresh(retry.body.refreshToken)).status, 200);
+      assert.equal((await refresh(tablet.refreshToken)).status, 200);
+    });
+
+    test('hai lệnh refresh song song cùng một token đều được, không ai bị đăng xuất', async () => {
+      const login = await devLogin(uniqueName());
+      const [r1, r2] = await Promise.all([refresh(login.refreshToken), refresh(login.refreshToken)]);
+      assert.deepEqual([r1.status, r2.status], [200, 200]);
+      assert.equal((await refresh(r1.body.refreshToken)).status, 200);
+      assert.equal((await refresh(r2.body.refreshToken)).status, 200);
+    });
+
+    test('dùng lại token đã xoay vòng sau thời gian cho phép thì thu hồi mọi phiên, kể cả token mới', async () => {
       const login = await devLogin(uniqueName());
       const b = (await refresh(login.refreshToken)).body.refreshToken;
+      await ageSessions(login.user.id, REFRESH_REUSE_GRACE_MS + 1_000);
       const reuse = await refresh(login.refreshToken);
       assert.equal(reuse.status, 401);
       assert.equal(reuse.body.error.code, 'invalid_token');

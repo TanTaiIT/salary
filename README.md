@@ -83,7 +83,7 @@ với code; `test/openapi.test.ts` báo lỗi nếu có route chưa ghi vào tà
 | GET | /health | không |
 | GET | /openapi.json, /docs | không (chỉ ngoài production) |
 | POST | /v1/auth/dev-login | không (chỉ ngoài production) |
-| POST | /v1/auth/refresh | không (xoay vòng, token cũ hết dùng được) |
+| POST | /v1/auth/refresh | không (xoay vòng; token cũ chỉ gửi lại được trong 60 giây) |
 | POST | /v1/auth/logout | không |
 | POST | /v1/auth/apple, /v1/auth/google | không (503 nếu chưa đặt `APPLE_CLIENT_IDS` / `GOOGLE_CLIENT_IDS`) |
 | GET | /v1/config | không |
@@ -116,6 +116,8 @@ tài khoản Apple, Google (`pnpm set-role apple <sub> admin`); script từ ch�
   được bật, và server ghi cảnh báo vào log lúc khởi động.
 - `TRUST_PROXY` là số proxy, load balancer đứng trước server (`false`, `true` = 1, hoặc một số). Đặt đúng số thật:
   đặt thừa thì client giả được IP qua `X-Forwarded-For` và vượt được giới hạn đăng nhập.
+- Đặt server và MongoDB cùng vùng: mỗi request gọi MongoDB vài lượt, khác vùng thì mỗi lượt tốn thêm hàng chục ms.
+  Render không có vùng Seoul, gần nhất là Singapore, nên chọn Atlas ở Singapore nếu dùng Render.
 - `BODY_LIMIT_BYTES` mặc định 512.000, đủ cho gói `/v1/sync` lớn nhất của app; không đặt nhỏ hơn.
 Cấu hình quảng cáo: sửa `scripts/seed-config.ts` rồi chạy `pnpm seed:config`.
 

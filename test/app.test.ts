@@ -137,12 +137,19 @@ describe('Xác thực', () => {
     assert.equal((await refresh(accessToken)).status, 401);
   });
 
-  test('giới hạn số lần gọi đăng nhập', async () => {
-    // Giới hạn trong test là 3 lần/phút, hai test trên đã dùng 2 lần
-    const res1 = await refresh('xxxxxxxxxxxx');
-    const res2 = await refresh('xxxxxxxxxxxx');
-    assert.equal(res1.status, 401);
-    assert.equal(res2.status, 429);
+  test('giới hạn số lần đăng nhập; refresh và logout cùng IP không bị tính vào', async () => {
+    const post = async (path: string, body: unknown) =>
+      (await fetch(`${t.base}${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })).status;
+    // Giới hạn trong test là 3 lần/phút; Google chưa cấu hình nên trả 503 khi chưa vượt giới hạn
+    const login = () => post('/v1/auth/google', { idToken: 'x'.repeat(40) });
+    for (let i = 0; i < 5; i++) assert.equal((await refresh('xxxxxxxxxxxx')).status, 401);
+    assert.deepEqual([await login(), await login(), await login(), await login()], [503, 503, 503, 429]);
+    assert.equal((await refresh('xxxxxxxxxxxx')).status, 401);
+    assert.equal(await post('/v1/auth/logout', { refreshToken: 'xxxxxxxxxxxx' }), 204);
   });
 });
 

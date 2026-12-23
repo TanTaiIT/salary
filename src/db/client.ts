@@ -103,7 +103,7 @@ export interface SessionDoc {
   userId: string;
   createdAt: Date;
   expiresAt: Date;
-  /** Thời điểm token này đã được đổi lấy token mới; gửi lại sau đó là dấu hiệu token bị lộ */
+  /** Thời điểm token này đã được đổi lấy token mới; gửi lại sau đó quá REFRESH_REUSE_GRACE_MS là dấu hiệu token bị lộ */
   rotatedAt: Date | null;
 }
 

@@ -73,12 +73,17 @@ Route có body MUST yêu cầu `Content-Type: application/json` và body không 
 
 ### Requirement: Giới hạn tần suất
 
-Server MUST giới hạn 300 yêu cầu mỗi phút mỗi IP cho mọi route, và thêm 10 yêu cầu mỗi phút mỗi IP cho các route đăng nhập. `TRUST_PROXY` là số proxy đứng trước server (`false` = 0, `true` = 1, hoặc một số từ 0 đến 10). Khi lớn hơn 0, IP MUST lấy từ phần tử thứ `TRUST_PROXY` tính từ **cuối** `X-Forwarded-For` (phần tử đầu nếu danh sách ngắn hơn), vì các phần tử trước đó do client tự ghi; khi bằng 0 hoặc không có header thì lấy IP của kết nối.
+Server MUST giới hạn 300 yêu cầu mỗi phút mỗi IP cho mọi route, và thêm 10 yêu cầu mỗi phút mỗi IP cho các route đăng nhập (`dev-login`, `apple`, `google`; không gồm `refresh` và `logout`, để nhiều người dùng chung một IP không chặn lẫn nhau). `TRUST_PROXY` là số proxy đứng trước server (`false` = 0, `true` = 1, hoặc một số từ 0 đến 10). Khi lớn hơn 0, IP MUST lấy từ phần tử thứ `TRUST_PROXY` tính từ **cuối** `X-Forwarded-For` (phần tử đầu nếu danh sách ngắn hơn), vì các phần tử trước đó do client tự ghi; khi bằng 0 hoặc không có header thì lấy IP của kết nối.
 
 #### Scenario: Vượt giới hạn đăng nhập
 
-- **WHEN** một IP gọi `/v1/auth/refresh` lần thứ 11 trong một phút
+- **WHEN** một IP gọi `/v1/auth/google` lần thứ 11 trong một phút
 - **THEN** server trả 429 với `error.code = "rate_limited"`
+
+#### Scenario: Nhiều người dùng chung một IP refresh
+
+- **WHEN** 15 người dùng sau cùng một IP gọi `/v1/auth/refresh` trong một phút
+- **THEN** không ai nhận 429
 
 #### Scenario: Client giả X-Forwarded-For sau proxy
 

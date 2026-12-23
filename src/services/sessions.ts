@@ -8,6 +8,12 @@ import { HttpError } from '../lib/http.ts';
 /** Mọi lý do refresh thất bại đều trả cùng một lỗi, để kẻ gian không biết token đã bị phát hiện. */
 const invalidToken = () => new HttpError(401, 'invalid_token', 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn');
 
+/**
+ * Sau khi xoay vòng, token cũ vẫn gửi lại được trong khoảng này. Mạng di động hay rớt đúng lúc server đã xoay vòng
+ * nhưng app chưa nhận được token mới; không có khoảng này thì người dùng bị đăng xuất khỏi mọi máy.
+ */
+export const REFRESH_REUSE_GRACE_MS = 60_000;
+
 type SessionDeps = Pick<Deps, 'auth' | 'cols' | 'logger'>;
 
 /** Cấp cặp token mới và lưu phiên của refresh token. Mọi cách đăng nhập đều đi qua đây. */
@@ -25,7 +31,8 @@ export async function issueSession(deps: SessionDeps, userId: string): Promise<T
 
 /**
  * Đổi refresh token lấy cặp token mới, đánh dấu phiên cũ đã dùng.
- * Gửi lại một token đã xoay vòng thì thu hồi mọi phiên của người dùng đó.
+ * Gửi lại token cũ trong REFRESH_REUSE_GRACE_MS thì coi là app gửi lại, vẫn cấp cặp mới;
+ * muộn hơn là dấu hiệu token bị lộ, thu hồi mọi phiên của người dùng đó.
  */
 export async function rotateSession(deps: SessionDeps, refreshToken: string): Promise<TokenPair> {
   const { userId, jti } = await deps.auth.verify(refreshToken, 'refresh');
@@ -41,6 +48,9 @@ export async function rotateSession(deps: SessionDeps, refreshToken: string): Pr
   );
   if (!claimed) {
     const session = await deps.cols.sessions.findOne({ _id: jti, userId }, { projection: { rotatedAt: 1 } });
+    if (session?.rotatedAt && Date.now() - session.rotatedAt.getTime() <= REFRESH_REUSE_GRACE_MS) {
+      return issueSession(deps, userId);
+    }
     if (session?.rotatedAt) {
       await revokeAllSessions(deps.cols, userId);
       deps.logger.warn('refresh token reused, all sessions revoked', { userId });

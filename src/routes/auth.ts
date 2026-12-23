@@ -6,14 +6,17 @@ import { issueSession, revokeSession, rotateSession } from '../services/sessions
 import { findOrCreateUser } from '../services/users.ts';
 
 export function authRoutes(r: Router, env: string): void {
-  // Xoay vòng: token cũ hết dùng được, gửi lại token cũ thì mọi phiên của người dùng bị thu hồi
+  // refresh và logout không dùng giới hạn đăng nhập: token có chữ ký nên không dò được, còn nhiều người dùng chung
+  // một IP (ký túc xá, nhà máy, 4G) refresh 15 phút một lần sẽ chặn lẫn nhau. Giới hạn chung vẫn áp dụng.
+
+  // Xoay vòng: token cũ chỉ gửi lại được trong thời gian ngắn, muộn hơn thì mọi phiên của người dùng bị thu hồi
   r.post(
     '/v1/auth/refresh',
     async ({ deps, body }) => {
       const { refreshToken } = parse(RefreshRequest, await body());
       return ok(await rotateSession(deps, refreshToken));
     },
-    { auth: false, limiter: 'auth' },
+    { auth: false },
   );
 
   // Luôn 204 khi body hợp lệ, kể cả token hỏng, để app đăng xuất được trong mọi trường hợp
@@ -24,7 +27,7 @@ export function authRoutes(r: Router, env: string): void {
       await revokeSession(deps, refreshToken);
       return noContent();
     },
-    { auth: false, limiter: 'auth' },
+    { auth: false },
   );
 
   // Đổi id token của Apple/Google lấy cặp token của server. Người dùng nhận diện theo provider + sub.

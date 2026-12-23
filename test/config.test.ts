@@ -77,14 +77,15 @@ describe('Giới hạn đăng nhập sau proxy', () => {
     // Giới hạn trong test là 3 lần/phút; IP thật (do proxy nối vào cuối) luôn là 9.9.9.9
     const statuses: number[] = [];
     for (let i = 0; i < 4; i++) {
-      const res = await fetch(`${t.base}/v1/auth/refresh`, {
+      const res = await fetch(`${t.base}/v1/auth/google`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-forwarded-for': `6.6.6.${i}, 9.9.9.9` },
-        body: JSON.stringify({ refreshToken: 'xxxxxxxxxxxx' }),
+        body: JSON.stringify({ idToken: 'x'.repeat(40) }),
       });
       statuses.push(res.status);
     }
-    assert.deepEqual(statuses, [401, 401, 401, 429]);
+    // 503: Google chưa cấu hình trong test, tức là chưa vượt giới hạn
+    assert.deepEqual(statuses, [503, 503, 503, 429]);
   });
 });
 
