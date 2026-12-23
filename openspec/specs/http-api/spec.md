@@ -15,6 +15,12 @@ Mọi phản hồi lỗi MUST có dạng `{ "error": { "code", "message", "detai
 - **WHEN** gọi `GET /khong-co`
 - **THEN** server trả 404 với `error.code = "not_found"` và có `requestId`
 
+#### Scenario: Đường dẫn hỏng
+
+- **WHEN** gọi `GET //`, hoặc gọi với đường dẫn không đọc được như `GET http://`
+- **THEN** server trả 404 với `error.code = "not_found"`, hoặc 400 với `error.code = "bad_path"` khi không đọc được
+- **AND** server vẫn phục vụ các request tiếp theo
+
 #### Scenario: Sai phương thức
 
 - **WHEN** gọi `DELETE /health`

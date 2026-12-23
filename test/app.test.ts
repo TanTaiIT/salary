@@ -1,5 +1,6 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { request } from 'node:http';
 import type { Collections } from '../src/db/client.ts';
 import { config, json, startTestServer } from './helpers.ts';
 
@@ -19,6 +20,34 @@ describe('HTTP cơ bản', () => {
     const res = await fetch(`${t.base}/khong-co`);
     assert.equal(res.status, 404);
     assert.equal((await json(res)).error.code, 'not_found');
+  });
+
+  // fetch tự sửa URL trước khi gửi, nên dùng http.request để gửi nguyên văn
+  const rawGet = (path: string) =>
+    new Promise<{ status: number | undefined; body: any }>((resolve, reject) => {
+      const { hostname, port } = new URL(t.base);
+      const req = request({ hostname, port, path }, (res) => {
+        let text = '';
+        res.on('data', (c) => (text += c));
+        res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(text) }));
+      });
+      // Server không trả lời thì báo lỗi ngay, không để test treo
+      req.setTimeout(2_000, () => req.destroy(new Error(`không có phản hồi cho ${path}`)));
+      req.on('error', reject).end();
+    });
+
+  test('đường dẫn hỏng trả lỗi 4xx và server vẫn chạy', async () => {
+    for (const path of ['//', '///', '//x/health', '*']) {
+      const res = await rawGet(path);
+      assert.equal(res.status, 404, path);
+      assert.equal(res.body.error.code, 'not_found', path);
+    }
+    const bad = await rawGet('http://');
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body.error.code, 'bad_path');
+    assert.ok(bad.body.requestId);
+
+    assert.equal((await rawGet('/health?x=1')).status, 200);
   });
 
   test('sai phương thức trả 405 kèm header Allow', async () => {

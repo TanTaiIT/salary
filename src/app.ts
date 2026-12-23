@@ -27,6 +27,18 @@ export function clientIp(req: Pick<IncomingMessage, 'headers' | 'socket'>, hops:
   return req.socket.remoteAddress ?? 'unknown';
 }
 
+/**
+ * Đọc đường dẫn của request. Client gửi được mọi chuỗi ở đây, nên chuỗi hỏng là lỗi 400, không phải lỗi server.
+ * Nối chuỗi thay vì dùng new URL(target, base): với base, "//x/health" bị hiểu là host "x", còn "//" thì ném lỗi.
+ */
+export function parseTarget(target: string): URL {
+  try {
+    return new URL(target.startsWith('/') ? `http://localhost${target}` : target, 'http://localhost');
+  } catch {
+    throw new HttpError(400, 'bad_path', 'Đường dẫn không hợp lệ');
+  }
+}
+
 /** Tạo hàm xử lý request cho http.createServer. Tách khỏi server.ts để test không cần mở cổng thật hay MongoDB. */
 export function createApp(deps: Deps) {
   const router = buildRouter(deps.config.env);
@@ -38,7 +50,7 @@ export function createApp(deps: Deps) {
     const requestId = typeof incomingId === 'string' && REQUEST_ID_RE.test(incomingId) ? incomingId : randomUUID();
     res.setHeader('x-request-id', requestId);
 
-    const url = new URL(req.url ?? '/', 'http://localhost');
+    const target = req.url ?? '/';
     const ip = clientIp(req, deps.config.trustProxyHops);
     // Đặt trước mọi thứ để cả phản hồi lỗi (429, 401…) cũng đọc được từ trình duyệt
     const corsAllowed = applyCors(req, res, deps.config.corsOrigins);
@@ -47,7 +59,7 @@ export function createApp(deps: Deps) {
       logger.info('request', {
         requestId,
         method: req.method,
-        path: url.pathname,
+        path: target.split('?', 1)[0], // bỏ query để không ghi dữ liệu người dùng vào log
         status: res.statusCode,
         ms: Math.round(performance.now() - started),
       });
@@ -65,6 +77,7 @@ export function createApp(deps: Deps) {
         return;
       }
 
+      const url = parseTarget(target);
       const match = router.match(req.method ?? 'GET', url.pathname);
       if (match.kind === 'not_found') throw new HttpError(404, 'not_found', 'Không tìm thấy đường dẫn');
       if (match.kind === 'method_not_allowed') {
