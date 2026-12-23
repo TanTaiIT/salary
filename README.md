@@ -26,7 +26,7 @@ src/
   payroll/             tính lương, thống kê, khấu trừ; thuần TypeScript, không phụ thuộc thư viện nào
   schemas/             schema zod kiểm tra dữ liệu đầu vào
   openapi/             tài liệu OpenAPI sinh từ schema zod, schema của phản hồi
-scripts/seed-rules.ts  nạp quy định năm 2026
+scripts/seed-rules.ts  nạp quy định năm 2026, 2027
 scripts/openapi.ts     ghi openapi.json (app sinh kiểu TypeScript từ file này)
 test/                  test API, payroll, schema
 ```
@@ -41,7 +41,7 @@ corepack enable                       # hoặc: npm i -g pnpm
 pnpm install
 docker compose up -d                  # MongoDB 8, replica set 1 node
 cp .env.example .env                  # rồi sửa JWT_SECRET
-pnpm seed                             # nạp quy định 2026
+pnpm seed                             # nạp quy định 2026, 2027
 pnpm dev                              # http://localhost:3000/health
 ```
 

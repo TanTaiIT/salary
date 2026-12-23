@@ -27,9 +27,9 @@ Quy định theo năm (lương tối thiểu, ngày lễ, điều kiện 주휴�
 
 ### Requirement: Nạp quy định
 
-Script `pnpm seed` MUST ghi (tạo mới hoặc thay thế) quy định năm 2026 vào `ruleSets`, nên chạy lại nhiều lần vẫn cho cùng kết quả.
+Script `pnpm seed` MUST ghi (tạo mới hoặc thay thế) quy định năm 2026 và 2027 vào `ruleSets`, nên chạy lại nhiều lần vẫn cho cùng kết quả.
 
 #### Scenario: Chạy seed hai lần
 
 - **WHEN** chạy `pnpm seed` hai lần
-- **THEN** `ruleSets` chỉ có một bản ghi `_id = "2026"`
+- **THEN** `ruleSets` có đúng một bản ghi cho mỗi năm, `_id = "2026"` và `_id = "2027"`
