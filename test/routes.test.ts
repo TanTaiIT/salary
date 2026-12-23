@@ -1,6 +1,7 @@
 // Test các route config, admin, xóa tài khoản và sync có jobs, với collection giả trong bộ nhớ.
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { MongoBulkWriteError } from 'mongodb';
 import type { Collections } from '../src/db/client.ts';
 import { json, startTestServer } from './helpers.ts';
 
@@ -13,7 +14,9 @@ function fakeCollection(seed: Doc[] = []) {
     Object.entries(f).every(([k, v]) => {
       if (v && typeof v === 'object' && !(v instanceof Date)) {
         if ('$gt' in v && !(d[k] > v.$gt)) return false;
+        if ('$lt' in v && !(d[k] < v.$lt)) return false;
         if ('$lte' in v && !(d[k] <= v.$lte)) return false;
+        if ('$in' in v && !v.$in.includes(d[k])) return false;
         return true;
       }
       return v === null ? d[k] == null : d[k] === v;
@@ -36,6 +39,20 @@ function fakeCollection(seed: Doc[] = []) {
     find: (f: Doc = {}) => cursor(docs.filter((d) => matches(d, f))),
     findOne: async (f: Doc) => docs.find((d) => matches(d, f)) ?? null,
     insertOne: async (d: Doc) => { docs.push(d); return { acknowledged: true }; },
+    // Chỉ hỗ trợ updateOne kèm upsert, đúng cách writeNewest dùng; trùng _id thì báo lỗi như MongoDB
+    bulkWrite: async (ops: { updateOne: { filter: Doc; update: Doc } }[]) => {
+      const writeErrors: Doc[] = [];
+      ops.forEach(({ updateOne: { filter, update } }, index) => {
+        const d = docs.find((x) => matches(x, filter));
+        if (d) Object.assign(d, update.$set);
+        else if (docs.some((x) => x._id === filter._id)) writeErrors.push({ index, code: 11000 });
+        else docs.push({ _id: filter._id, userId: filter.userId, ...update.$setOnInsert, ...update.$set });
+      });
+      if (writeErrors.length) {
+        const result = { getWriteConcernError: () => undefined };
+        throw new MongoBulkWriteError({ message: 'E11000', code: 11000, writeErrors } as any, result as any);
+      }
+    },
     replaceOne: async (f: Doc, d: Doc) => {
       const i = docs.findIndex((x) => matches(x, f));
       if (i >= 0) docs[i] = d; else docs.push(d);
@@ -246,15 +263,20 @@ describe('nextCursor', async () => {
 
 describe('Xóa ngày công của nơi làm đã xóa mềm', () => {
   test('thay đổi xóa được chấp nhận, tạo mới thì bị từ chối unknown_job', async () => {
-    const { applyWorkDayChange } = await import('../src/services/workDays.ts');
+    const { applyWorkDayChanges } = await import('../src/services/workDays.ts');
     const cols = fakeCols() as unknown as Collections;
     const ids = { active: new Set<string>(), owned: new Set([JOB_ID]) };
     const data = { jobId: JOB_ID, date: '2026-11-02', hours: { x1: 8, x1_5: 0, x2: 0, x2_5: 0, x3: 0 }, allowance: 0, wageSnapshot: 10320, note: '', updatedAt: '2026-11-02T00:00:00.000Z' };
-    const del = await applyWorkDayChange(cols, 'user-1', { id: DAY_ID, data, deletedAt: '2026-11-03T00:00:00.000Z' }, ids);
-    assert.equal(del.status, 'applied');
-    await assert.rejects(
-      applyWorkDayChange(cols, 'user-1', { id: '33333333-3333-4333-8333-333333333333', data, deletedAt: null }, ids),
-      (e: any) => e.code === 'unknown_job',
+    const [del, create] = await applyWorkDayChanges(
+      cols,
+      'user-1',
+      [
+        { id: DAY_ID, data, deletedAt: '2026-11-03T00:00:00.000Z' },
+        { id: '33333333-3333-4333-8333-333333333333', data, deletedAt: null },
+      ],
+      ids,
     );
+    assert.equal(del?.status, 'applied');
+    assert.ok(create?.status === 'rejected' && create.error.code === 'unknown_job');
   });
 });

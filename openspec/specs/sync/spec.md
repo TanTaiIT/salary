@@ -8,7 +8,7 @@
 
 ### Requirement: Đẩy thay đổi lên
 
-`POST /v1/sync` MUST nhận `{ since, workDays }` với tối đa 250 thay đổi (`SYNC_BATCH_MAX`), mỗi thay đổi là `{ id, data, deletedAt }`. Server MUST xử lý từng thay đổi theo thứ tự theo cùng luật với `PUT /v1/work-days/:id`, và trả `results` gồm `{ id, status }` cho từng thay đổi, với `status` là `applied`, `stale` hoặc `rejected` (kèm `code`). Một thay đổi bị từ chối MUST NOT làm hỏng các thay đổi khác trong cùng gói.
+`POST /v1/sync` MUST nhận `{ since, workDays }` với tối đa 250 thay đổi (`SYNC_BATCH_MAX`), mỗi thay đổi là `{ id, data, deletedAt }`. Server MUST xử lý từng thay đổi theo cùng luật với `PUT /v1/work-days/:id`, ghi các thay đổi xóa trước các thay đổi khác, và trả `results` gồm `{ id, status }` theo đúng thứ tự gửi lên, với `status` là `applied`, `stale` hoặc `rejected` (kèm `code`). Một thay đổi bị từ chối MUST NOT làm hỏng các thay đổi khác trong cùng gói. Số lượt gọi MongoDB MUST NOT tăng theo số thay đổi trong gói. Lỗi của MongoDB MUST NOT bị báo là `rejected`: cả gói trả 500 và app gửi lại nguyên gói.
 
 #### Scenario: Bản mới hơn được ghi
 
@@ -19,6 +19,17 @@
 
 - **WHEN** gửi thay đổi có `updatedAt` cũ hơn hoặc bằng bản trên server
 - **THEN** thay đổi có `status = "stale"` và bản server giữ nguyên
+
+#### Scenario: Hai máy ghi cùng lúc
+
+- **WHEN** hai lệnh ghi cùng một ngày công chạy song song với `updatedAt` khác nhau
+- **THEN** server giữ bản có `updatedAt` mới hơn, dù lệnh nào tới trước
+
+#### Scenario: MongoDB lỗi khi đang ghi
+
+- **WHEN** MongoDB mất kết nối trong lúc xử lý gói
+- **THEN** server trả 500 với `error.code = "internal_error"` và ghi log lỗi
+- **AND** gửi lại nguyên gói sau đó thì các bản đã ghi là `stale`, các bản còn lại là `applied`
 
 #### Scenario: Thay đổi lỗi trong gói
 

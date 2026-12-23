@@ -1,49 +1,31 @@
 import type { JobChange } from '../schemas/index.ts';
-import { isDuplicateKey, type Collections, type JobDoc } from '../db/client.ts';
+import type { Collections, JobDoc } from '../db/client.ts';
 import { HttpError } from '../lib/http.ts';
+import { writeNewest, type WriteOutcome } from './writeNewest.ts';
 
-export type JobApplyResult = { status: 'applied' | 'stale'; doc: JobDoc };
-
-/**
- * Ghi một thay đổi nơi làm việc theo nguyên tắc "bản sửa mới nhất thắng",
- * cùng luật với applyWorkDayChange.
- */
-export async function applyJobChange(
+/** Ghi các thay đổi nơi làm việc theo nguyên tắc "bản sửa mới nhất thắng" (xem writeNewest). */
+export function applyJobChanges(
   cols: Collections,
   userId: string,
-  change: JobChange,
+  changes: readonly JobChange[],
   now = new Date(),
-): Promise<JobApplyResult> {
-  const { id, data } = change;
-  const incomingAt = new Date(data.updatedAt);
-  const existing = await cols.jobs.findOne({ _id: id });
-  if (existing && existing.userId !== userId) {
-    throw new HttpError(404, 'not_found', 'Không tìm thấy nơi làm việc', { id });
-  }
-  if (existing && existing.updatedAt >= incomingAt) {
-    return { status: 'stale', doc: existing };
-  }
-
-  const doc: JobDoc = {
-    _id: id,
-    userId,
-    name: data.name,
-    hourlyWage: data.hourlyWage,
-    companySize: data.companySize,
-    createdAt: existing?.createdAt ?? now,
-    updatedAt: incomingAt,
-    deletedAt: change.deletedAt ? new Date(change.deletedAt) : null,
-    serverUpdatedAt: now,
-  };
-
-  try {
-    await cols.jobs.replaceOne({ _id: id, userId }, doc, { upsert: true });
-  } catch (err) {
-    // Trùng _id với nơi làm việc của người khác được tạo cùng lúc
-    if (isDuplicateKey(err)) throw new HttpError(404, 'not_found', 'Không tìm thấy nơi làm việc', { id });
-    throw err;
-  }
-  return { status: 'applied', doc };
+): Promise<WriteOutcome<JobDoc>[]> {
+  const docs = changes.map(
+    ({ id, data, deletedAt }): JobDoc => ({
+      _id: id,
+      userId,
+      name: data.name,
+      hourlyWage: data.hourlyWage,
+      companySize: data.companySize,
+      createdAt: now,
+      updatedAt: new Date(data.updatedAt),
+      deletedAt: deletedAt ? new Date(deletedAt) : null,
+      serverUpdatedAt: now,
+    }),
+  );
+  // Nơi làm không có index unique nào ngoài _id, nên trùng khóa luôn là id của người khác
+  const notFound = (d: JobDoc) => new HttpError(404, 'not_found', 'Không tìm thấy nơi làm việc', { id: d._id });
+  return writeNewest(cols.jobs, docs, { notFound, duplicate: notFound });
 }
 
 export function jobToApi(j: JobDoc) {

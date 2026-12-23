@@ -9,12 +9,14 @@ const uri = process.env.MONGODB_TEST_URI ?? 'mongodb://localhost:27017/?replicaS
 export interface TestDb {
   cols: Collections;
   withTransaction: WithTransaction;
+  /** Số lệnh đã gửi tới MongoDB trong lúc chạy fn, để kiểm tra không gọi MongoDB theo từng bản ghi */
+  countCommands(fn: () => Promise<unknown>): Promise<number>;
   close(): Promise<void>;
 }
 
 /** Trả về null khi không kết nối được, để test gọi `describe(..., { skip })`. */
 export async function openTestDb(): Promise<TestDb | null> {
-  const client = new MongoClient(uri, { serverSelectionTimeoutMS: 2_000, appName: 'llhq-test' });
+  const client = new MongoClient(uri, { serverSelectionTimeoutMS: 2_000, appName: 'llhq-test', monitorCommands: true });
   try {
     await client.connect();
   } catch (err) {
@@ -29,6 +31,17 @@ export async function openTestDb(): Promise<TestDb | null> {
   return {
     cols,
     withTransaction: transactionRunner(client),
+    async countCommands(fn) {
+      let n = 0;
+      const count = () => { n++; };
+      client.on('commandStarted', count);
+      try {
+        await fn();
+      } finally {
+        client.off('commandStarted', count);
+      }
+      return n;
+    },
     async close() {
       await db.dropDatabase();
       await client.close();
