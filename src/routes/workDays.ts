@@ -2,7 +2,7 @@ import { addDays, monthRange, monthSummary } from '../payroll/index.ts';
 import { Id, MonthString, WorkDayInput } from '../schemas/index.ts';
 import { HttpError, noContent, ok, parse } from '../lib/http.ts';
 import type { Router } from '../lib/router.ts';
-import { userJobIds, applyWorkDayChange, toApi } from '../services/workDays.ts';
+import { userJobIds, applyWorkDayChanges, toApi } from '../services/workDays.ts';
 
 export function workDayRoutes(r: Router): void {
   // GET /v1/work-days?month=2026-11&jobId=...
@@ -38,7 +38,9 @@ export function workDayRoutes(r: Router): void {
     const id = parse(Id, params.id);
     const data = parse(WorkDayInput, await body());
     const jobIds = await userJobIds(deps.cols, userId);
-    const result = await applyWorkDayChange(deps.cols, userId, { id, data, deletedAt: null }, jobIds);
+    const [result] = await applyWorkDayChanges(deps.cols, userId, [{ id, data, deletedAt: null }], jobIds);
+    if (!result) throw new Error('applyWorkDayChanges không trả kết quả');
+    if (result.status === 'rejected') throw result.error;
     if (result.status === 'stale') {
       throw new HttpError(409, 'stale_update', 'Ngày công đã được sửa ở nơi khác sau bản này', toApi(result.doc));
     }

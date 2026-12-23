@@ -173,7 +173,7 @@ API REST trả JSON, phiên bản trong đường dẫn (`/v1`); mọi route tr�
 | PUT | `/v1/admin/rules/:year` | Admin | Tạo hoặc sửa quy định một năm, ghi `auditLogs` |
 | GET | `/v1/admin/audit-logs` | Admin | Xem nhật ký thay đổi |
 
-**Xác thực.** JWT ký HS256: access token sống 15 phút, refresh token 30 ngày, gửi qua header `Authorization: Bearer`. Route admin kiểm tra thêm `role = admin` trong database, không tin vào token. Mỗi refresh token gắn với một phiên trong `sessions`: refresh thì phiên cũ bị đánh dấu đã dùng và cấp phiên mới; gửi lại token đã dùng thì mọi phiên của người dùng bị thu hồi. App phải lưu refresh token mới sau mỗi lần refresh và không gọi refresh song song.
+**Xác thực.** JWT ký HS256: access token sống 15 phút, refresh token 30 ngày, gửi qua header `Authorization: Bearer`. Route admin kiểm tra thêm `role = admin` trong database, không tin vào token. Mỗi refresh token gắn với một phiên trong `sessions`: refresh thì phiên cũ bị đánh dấu đã dùng và cấp phiên mới; không nhận được phản hồi thì app gửi lại token cũ được trong vòng 60 giây, gửi lại muộn hơn thì mọi phiên của người dùng bị thu hồi. App phải lưu refresh token mới sau mỗi lần refresh.
 
 **Định dạng lỗi** thống nhất cho mọi route:
 
@@ -285,7 +285,7 @@ App giữ dữ liệu lương và giờ làm cá nhân, nên mỗi người ch�
 - Mọi truy vấn MongoDB đều lọc theo `userId` lấy từ token, không bao giờ lấy từ body hay query.
 - Chỉ lưu tên hiển thị và mã người dùng của nhà cung cấp đăng nhập; không lưu số điện thoại, số thẻ người nước ngoài hay tên công ty thật nếu người dùng không nhập.
 - Token lưu trên máy bằng SecureStore (Keychain/Keystore), không lưu trong AsyncStorage.
-- Giới hạn tần suất: 300 yêu cầu/phút mỗi IP, 10 lần đăng nhập/phút mỗi IP; chuyển sang Redis khi chạy nhiều instance.
+- Giới hạn tần suất: 300 yêu cầu/phút mỗi IP, 10 lần đăng nhập/phút mỗi IP (không tính refresh, đăng xuất); chuyển sang Redis khi chạy nhiều instance.
 - Body tối đa 100 KB; dữ liệu đầu vào kiểm tra bằng schema zod dùng chung.
 - Chỉ chạy qua HTTPS; `JWT_SECRET` tối thiểu 32 ký tự, chỉ nằm trong biến môi trường.
 - Người dùng xóa được tài khoản và toàn bộ dữ liệu trong app (Apple yêu cầu với app có tạo tài khoản).

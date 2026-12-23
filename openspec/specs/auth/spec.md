@@ -41,7 +41,7 @@ Route MUST mặc định yêu cầu header `Authorization: Bearer <accessToken>`
 
 ### Requirement: Làm mới token
 
-`POST /v1/auth/refresh` MUST không cần access token, nhận `{ refreshToken }` và trả cặp token mới cho đúng userId của refresh token, chỉ khi phiên của token đó còn hiệu lực và người dùng đó còn tồn tại. Mỗi lần thành công, phiên cũ MUST bị đánh dấu đã dùng và một phiên mới được tạo cho refresh token mới. Route này dùng giới hạn tần suất đăng nhập.
+`POST /v1/auth/refresh` MUST không cần access token, nhận `{ refreshToken }` và trả cặp token mới cho đúng userId của refresh token, chỉ khi phiên của token đó còn hiệu lực và người dùng đó còn tồn tại. Mỗi lần thành công, phiên cũ MUST bị đánh dấu đã dùng và một phiên mới được tạo cho refresh token mới. Trong 60 giây sau khi xoay vòng, gửi lại token cũ MUST vẫn được cấp cặp mới, vì app có thể đã không nhận được phản hồi. Route này MUST NOT dùng giới hạn tần suất đăng nhập, chỉ dùng giới hạn chung.
 
 #### Scenario: Refresh sau khi xóa tài khoản
 
@@ -60,8 +60,14 @@ Route MUST mặc định yêu cầu header `Authorization: Bearer <accessToken>`
 
 #### Scenario: Token cũ không dùng được sau khi xoay vòng
 
-- **WHEN** refresh thành công bằng token A, sau đó gửi lại token A
+- **WHEN** refresh thành công bằng token A, hơn 60 giây sau gửi lại token A
 - **THEN** lần gửi lại trả 401 với `error.code = "invalid_token"`
+
+#### Scenario: App không nhận được phản hồi refresh
+
+- **WHEN** refresh bằng token A thành công nhưng phản hồi bị mất, và app gửi lại token A trong vòng 60 giây
+- **THEN** server trả 200 với cặp token mới
+- **AND** các phiên trên máy khác vẫn dùng được
 
 #### Scenario: Token cấp trước khi có phiên
 
@@ -98,17 +104,17 @@ Khi tạo người dùng mới qua bất kỳ cách đăng nhập nào, server M
 
 ### Requirement: Thu hồi khi refresh token bị dùng lại
 
-Khi một refresh token đã xoay vòng được gửi lại, server MUST thu hồi mọi phiên của người dùng đó và trả 401, vì đây là dấu hiệu token bị lộ.
+Khi một refresh token đã xoay vòng quá 60 giây được gửi lại, server MUST thu hồi mọi phiên của người dùng đó và trả 401, vì đây là dấu hiệu token bị lộ.
 
 #### Scenario: Kẻ gian dùng token đã lộ
 
-- **WHEN** app đã refresh bằng token A và nhận token B, sau đó có người gửi lại token A
+- **WHEN** app đã refresh bằng token A và nhận token B, hơn 60 giây sau có người gửi lại token A
 - **THEN** server trả 401 với `error.code = "invalid_token"`
 - **AND** token B cũng bị từ chối ở lần refresh tiếp theo
 
 ### Requirement: Đăng xuất
 
-`POST /v1/auth/logout` MUST không cần access token, nhận `{ refreshToken }`, thu hồi phiên của token đó và trả 204. Route MUST trả 204 cả khi token không hợp lệ hoặc phiên đã bị thu hồi, để app đăng xuất được kể cả khi token đã hỏng. Route dùng giới hạn tần suất đăng nhập.
+`POST /v1/auth/logout` MUST không cần access token, nhận `{ refreshToken }`, thu hồi phiên của token đó và trả 204. Route MUST trả 204 cả khi token không hợp lệ hoặc phiên đã bị thu hồi, để app đăng xuất được kể cả khi token đã hỏng. Route MUST NOT dùng giới hạn tần suất đăng nhập, chỉ dùng giới hạn chung.
 
 #### Scenario: Đăng xuất thành công
 

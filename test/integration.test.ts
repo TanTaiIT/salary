@@ -3,12 +3,15 @@
 import { randomUUID } from 'node:crypto';
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { MongoNetworkError } from 'mongodb';
 import type { WorkDayDoc } from '../src/db/client.ts';
+import { createLogger } from '../src/lib/logger.ts';
 import { RateLimiter } from '../src/lib/rateLimit.ts';
 import * as R from '../src/openapi/responses.ts';
+import { REFRESH_REUSE_GRACE_MS } from '../src/services/sessions.ts';
 import { openTestDb, SKIP_REASON, type TestDb } from './db.ts';
 import { createFakeIdp } from './fakeIdp.ts';
-import { json, startTestServer } from './helpers.ts';
+import { config, json, startTestServer } from './helpers.ts';
 
 const testDb = await openTestDb();
 const idp = await createFakeIdp();
@@ -29,7 +32,11 @@ describe('Tích hợp MongoDB', { skip }, () => {
 
   before(async () => {
     db = testDb!;
-    t = await startTestServer({ cols: db.cols, withTransaction: db.withTransaction, limiters, idTokens: idp.verifier });
+    t = await startTestServer({
+      // Giới hạn body như mặc định khi chạy thật, để gửi được gói sync lớn
+      config: { ...config, bodyLimitBytes: 512_000 },
+      cols: db.cols, withTransaction: db.withTransaction, limiters, idTokens: idp.verifier,
+    });
   });
   after(async () => {
     await t?.close();
@@ -125,6 +132,9 @@ describe('Tích hợp MongoDB', { skip }, () => {
     const refresh = (refreshToken: string) => call('POST', '/v1/auth/refresh', undefined, { refreshToken });
     const logout = (body: unknown) => call('POST', '/v1/auth/logout', undefined, body);
     const uniqueName = () => `dev-${randomUUID().slice(0, 8)}`;
+    /** Giả lập thời gian trôi: lùi mốc xoay vòng của các phiên đã dùng */
+    const ageSessions = (userId: string, ms: number) =>
+      db.cols.sessions.updateMany({ userId, rotatedAt: { $ne: null } }, { $set: { rotatedAt: new Date(Date.now() - ms) } });
 
     test('collection sessions có index TTL và index theo người dùng', async () => {
       const names = (await db.cols.sessions.indexes()).map((i) => i.name);
@@ -132,19 +142,44 @@ describe('Tích hợp MongoDB', { skip }, () => {
       assert.ok(names.includes('user_sessions'));
     });
 
-    test('xoay vòng: refresh liên tiếp đều được, token cũ bị từ chối', async () => {
-      const a = (await devLogin(uniqueName())).refreshToken;
+    test('xoay vòng: refresh liên tiếp đều được, token cũ quá hạn gửi lại bị từ chối', async () => {
+      const login = await devLogin(uniqueName());
+      const a = login.refreshToken;
       const r1 = await refresh(a);
       assert.equal(r1.status, 200);
       const r2 = await refresh(r1.body.refreshToken);
       assert.equal(r2.status, 200);
       assert.equal(Object.keys(r2.body).sort().join(), 'accessToken,expiresIn,refreshToken');
+      await ageSessions(login.user.id, REFRESH_REUSE_GRACE_MS + 1_000);
       assert.equal((await refresh(a)).status, 401);
     });
 
-    test('dùng lại token đã xoay vòng thì thu hồi mọi phiên, kể cả token mới', async () => {
+    test('app không nhận được phản hồi refresh: gửi lại token cũ ngay thì được cặp mới, máy khác không bị đăng xuất', async () => {
+      const name = uniqueName();
+      const phone = await devLogin(name);
+      const tablet = await devLogin(name);
+      assert.equal((await refresh(phone.refreshToken)).status, 200); // coi như phản hồi này bị mất
+      await ageSessions(phone.user.id, REFRESH_REUSE_GRACE_MS - 10_000);
+
+      const retry = await refresh(phone.refreshToken);
+      assert.equal(retry.status, 200);
+      assert.equal((await call('GET', '/v1/me', retry.body.accessToken)).status, 200);
+      assert.equal((await refresh(retry.body.refreshToken)).status, 200);
+      assert.equal((await refresh(tablet.refreshToken)).status, 200);
+    });
+
+    test('hai lệnh refresh song song cùng một token đều được, không ai bị đăng xuất', async () => {
+      const login = await devLogin(uniqueName());
+      const [r1, r2] = await Promise.all([refresh(login.refreshToken), refresh(login.refreshToken)]);
+      assert.deepEqual([r1.status, r2.status], [200, 200]);
+      assert.equal((await refresh(r1.body.refreshToken)).status, 200);
+      assert.equal((await refresh(r2.body.refreshToken)).status, 200);
+    });
+
+    test('dùng lại token đã xoay vòng sau thời gian cho phép thì thu hồi mọi phiên, kể cả token mới', async () => {
       const login = await devLogin(uniqueName());
       const b = (await refresh(login.refreshToken)).body.refreshToken;
+      await ageSessions(login.user.id, REFRESH_REUSE_GRACE_MS + 1_000);
       const reuse = await refresh(login.refreshToken);
       assert.equal(reuse.status, 401);
       assert.equal(reuse.body.error.code, 'invalid_token');
@@ -438,6 +473,138 @@ describe('Tích hợp MongoDB', { skip }, () => {
         if (!res.body.hasMore) break;
       }
       assert.equal(seen.size, 2_300);
+    });
+  });
+
+  describe('Ghi theo lô, bản mới nhất thắng', () => {
+    /** Người dùng có sẵn một nơi làm */
+    async function userWithJob() {
+      const u = await newUser();
+      const jobId = randomUUID();
+      await sync(u.token, { jobs: [jobChange(jobId, iso('2026-11-01'))] });
+      return { ...u, jobId };
+    }
+    const dateAt = (i: number) => new Date(Date.UTC(2025, 0, 1 + i)).toISOString().slice(0, 10);
+
+    test('hai máy ghi cùng lúc: bản mới hơn luôn thắng, dù lệnh nào tới trước', async () => {
+      const u = await userWithJob();
+      const ids = Array.from({ length: 40 }, () => randomUUID());
+      const put = (i: number, allowance: number, updatedAt: string) =>
+        call('PUT', `/v1/work-days/${ids[i]}`, u.token, {
+          jobId: u.jobId, date: dateAt(i), hours: hours8, allowance, wageSnapshot: 10_320, updatedAt,
+        });
+      // Nửa đầu đã có bản cũ trên server, nửa sau hai lệnh cùng tạo mới
+      await Promise.all(ids.slice(0, 20).map((_, i) => put(i, 1, iso('2026-11-02'))));
+      await Promise.all(ids.flatMap((_, i) => [put(i, 300, iso('2026-11-04')), put(i, 200, iso('2026-11-03'))]));
+      const saved = await db.cols.workDays.find({ userId: u.id }).toArray();
+      assert.deepEqual(saved.map((d) => d.allowance), Array(40).fill(300));
+    });
+
+    test('gói lớn chỉ tốn vài lượt gọi MongoDB, không theo số bản ghi', async () => {
+      const u = await newUser();
+      const jobIds = Array.from({ length: 50 }, () => randomUUID());
+      const body = {
+        jobs: jobIds.map((id) => jobChange(id, iso('2026-11-01'))),
+        workDays: Array.from({ length: 250 }, (_, i) => dayChange(randomUUID(), jobIds[0]!, dateAt(i), iso('2026-11-02'))),
+        weeklyHolidayPays: jobIds.map((id) => weeklyChange(randomUUID(), id, iso('2026-11-22'))),
+      };
+      let res: Awaited<ReturnType<typeof sync>> | undefined;
+      const first = await db.countCommands(async () => { res = await sync(u.token, body); });
+      assert.ok(res!.body.results.every((r: { status: string }) => r.status === 'applied'));
+      assert.equal(res!.body.workDays.length, 250);
+      assert.ok(first <= 12, `gói mới tốn ${first} lượt gọi`);
+
+      // Gửi lại cả gói (ví dụ app không nhận được phản hồi): mọi bản là stale, vẫn chỉ vài lượt gọi
+      const again = await db.countCommands(async () => { res = await sync(u.token, body); });
+      for (const key of ['jobResults', 'results', 'weeklyHolidayPayResults']) {
+        assert.ok(res!.body[key].every((r: { status: string }) => r.status === 'stale'), key);
+      }
+      assert.ok(again <= 15, `gói gửi lại tốn ${again} lượt gọi`);
+    });
+
+    test('một gói lẫn nhiều loại kết quả: đúng thứ tự gửi lên, bản lỗi không ảnh hưởng bản khác', async () => {
+      const u = await userWithJob();
+      const other = await userWithJob();
+      const [mine, theirs, moved, fresh, dup] = Array.from({ length: 5 }, () => randomUUID()) as [string, string, string, string, string];
+      await sync(other.token, { workDays: [dayChange(theirs, other.jobId, '2026-11-02', iso('2026-11-02'))] });
+      await sync(u.token, {
+        workDays: [
+          dayChange(mine, u.jobId, '2026-11-02', iso('2026-11-10')),
+          dayChange(moved, u.jobId, '2026-11-03', iso('2026-11-03')),
+        ],
+      });
+
+      const res = await sync(u.token, {
+        workDays: [
+          dayChange(mine, u.jobId, '2026-11-02', iso('2026-11-09')),
+          dayChange(theirs, u.jobId, '2026-11-20', iso('2026-11-20')),
+          dayChange(moved, u.jobId, '2026-11-02', iso('2026-11-11')),
+          dayChange(fresh, u.jobId, '2026-11-05', iso('2026-11-05')),
+          dayChange(dup, u.jobId, '2026-11-02', iso('2026-11-12')),
+        ],
+      });
+      assert.deepEqual(res.body.results, [
+        { id: mine, status: 'stale' },
+        { id: theirs, status: 'rejected', code: 'not_found' },
+        { id: moved, status: 'rejected', code: 'duplicate_day' },
+        { id: fresh, status: 'applied' },
+        { id: dup, status: 'rejected', code: 'duplicate_day' },
+      ]);
+      assert.equal((await db.cols.workDays.findOne({ _id: moved }))?.date, '2026-11-03');
+      assert.equal((await db.cols.workDays.findOne({ _id: theirs }))?.userId, other.id);
+    });
+
+    test('tạo lại một ngày bằng id khác và xóa bản cũ trong cùng gói, dù bản xóa đứng sau', async () => {
+      const u = await userWithJob();
+      const [a, b] = [randomUUID(), randomUUID()];
+      await sync(u.token, { workDays: [dayChange(a, u.jobId, '2026-11-02', iso('2026-11-02'))] });
+      const res = await sync(u.token, {
+        workDays: [
+          dayChange(b, u.jobId, '2026-11-02', iso('2026-11-03')),
+          dayChange(a, u.jobId, '2026-11-02', iso('2026-11-03'), iso('2026-11-03')),
+        ],
+      });
+      assert.deepEqual(res.body.results, [{ id: b, status: 'applied' }, { id: a, status: 'applied' }]);
+    });
+
+    test('sửa nơi làm giữ nguyên createdAt', async () => {
+      const u = await userWithJob();
+      const before = await db.cols.jobs.findOne({ _id: u.jobId });
+      await sync(u.token, { jobs: [jobChange(u.jobId, iso('2026-11-05'))] });
+      const after = await db.cols.jobs.findOne({ _id: u.jobId });
+      assert.equal(after?.updatedAt.toISOString(), iso('2026-11-05'));
+      assert.deepEqual(after?.createdAt, before?.createdAt);
+    });
+
+    test('MongoDB lỗi khi ghi: cả gói trả 500 và có log, không báo rejected; gửi lại thì được', async () => {
+      const u = await userWithJob();
+      const change = dayChange(randomUUID(), u.jobId, '2026-11-02', iso('2026-11-02'));
+      const boom = async () => { throw new MongoNetworkError('mất kết nối giả'); };
+      const workDays = new Proxy(db.cols.workDays, {
+        get(target, key) {
+          if (key === 'bulkWrite' || key === 'replaceOne' || key === 'updateOne') return boom;
+          const v = Reflect.get(target, key);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      });
+      const logged: string[] = [];
+      const broken = await startTestServer({
+        cols: { ...db.cols, workDays },
+        logger: createLogger('error', (line) => logged.push(line)),
+      });
+      try {
+        const res = await fetch(`${broken.base}/v1/sync`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${u.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ since: null, workDays: [change] }),
+        });
+        assert.equal(res.status, 500);
+        assert.equal((await json(res)).error.code, 'internal_error');
+        assert.ok(logged.some((l) => l.includes('mất kết nối giả')));
+      } finally {
+        await broken.close();
+      }
+      assert.deepEqual((await sync(u.token, { workDays: [change] })).body.results, [{ id: change.id, status: 'applied' }]);
     });
   });
 

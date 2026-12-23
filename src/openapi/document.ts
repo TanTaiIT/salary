@@ -105,7 +105,9 @@ export const OPERATIONS: Operation[] = [
   {
     method: 'post', path: '/v1/auth/refresh', operationId: 'refreshToken', tag: 'Đăng nhập', auth: 'none',
     summary: 'Đổi refresh token lấy cặp token mới (xoay vòng)',
-    description: 'Gửi lại token đã dùng thì mọi phiên của người dùng bị thu hồi.',
+    description:
+      'Không nhận được phản hồi thì gửi lại token cũ trong vòng 60 giây. ' +
+      'Gửi lại muộn hơn thì mọi phiên của người dùng bị thu hồi.',
     body: RefreshRequest,
     ok: { 200: { description: 'Cặp token mới', schema: R.TokenPairResponse } },
     errors: { 401: 'invalid_token' },

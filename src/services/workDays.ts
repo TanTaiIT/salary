@@ -1,9 +1,8 @@
 import { dayPay } from '../payroll/index.ts';
 import type { WorkDayChange } from '../schemas/index.ts';
-import { isDuplicateKey, type Collections, type WorkDayDoc } from '../db/client.ts';
+import type { Collections, WorkDayDoc } from '../db/client.ts';
 import { HttpError } from '../lib/http.ts';
-
-export type ApplyResult = { status: 'applied' | 'stale'; doc: WorkDayDoc };
+import { writeNewest, type WriteOutcome } from './writeNewest.ts';
 
 export interface UserJobIds {
   /** Nơi làm chưa xóa: bắt buộc khi tạo hoặc sửa ngày công */
@@ -20,56 +19,39 @@ export async function userJobIds(cols: Collections, userId: string): Promise<Use
   };
 }
 
-/**
- * Ghi một thay đổi ngày công theo nguyên tắc "bản sửa mới nhất thắng":
- * nếu bản trên server có updatedAt mới hơn hoặc bằng, giữ bản server và trả về "stale".
- */
-export async function applyWorkDayChange(
+/** Ghi các thay đổi ngày công theo nguyên tắc "bản sửa mới nhất thắng" (xem writeNewest). */
+export function applyWorkDayChanges(
   cols: Collections,
   userId: string,
-  change: WorkDayChange,
+  changes: readonly WorkDayChange[],
   jobIds: UserJobIds,
   now = new Date(),
-): Promise<ApplyResult> {
-  const { id, data } = change;
-  // Xóa ngày công của nơi làm đã xóa mềm vẫn hợp lệ (app xóa nơi làm thì xóa luôn các ngày của nó)
-  const allowed = change.deletedAt ? jobIds.owned : jobIds.active;
-  if (!allowed.has(data.jobId)) {
-    throw new HttpError(422, 'unknown_job', 'Nơi làm việc không tồn tại', { id, jobId: data.jobId });
-  }
-
-  const incomingAt = new Date(data.updatedAt);
-  const existing = await cols.workDays.findOne({ _id: id });
-  if (existing && existing.userId !== userId) {
-    throw new HttpError(404, 'not_found', 'Không tìm thấy ngày công', { id });
-  }
-  if (existing && existing.updatedAt >= incomingAt) {
-    return { status: 'stale', doc: existing };
-  }
-
-  const doc: WorkDayDoc = {
-    _id: id,
-    userId,
-    jobId: data.jobId,
-    date: data.date,
-    hours: data.hours,
-    allowance: data.allowance,
-    wageSnapshot: data.wageSnapshot,
-    note: data.note,
-    updatedAt: incomingAt,
-    deletedAt: change.deletedAt ? new Date(change.deletedAt) : null,
-    serverUpdatedAt: now,
-  };
-
-  try {
-    await cols.workDays.replaceOne({ _id: id, userId }, doc, { upsert: true });
-  } catch (err) {
-    if (isDuplicateKey(err)) {
-      throw new HttpError(409, 'duplicate_day', 'Ngày này đã có một ngày công khác', { id, date: data.date });
+): Promise<WriteOutcome<WorkDayDoc>[]> {
+  const items = changes.map(({ id, data, deletedAt }): WorkDayDoc | HttpError => {
+    // Xóa ngày công của nơi làm đã xóa mềm vẫn hợp lệ (app xóa nơi làm thì xóa luôn các ngày của nó)
+    const allowed = deletedAt ? jobIds.owned : jobIds.active;
+    if (!allowed.has(data.jobId)) {
+      return new HttpError(422, 'unknown_job', 'Nơi làm việc không tồn tại', { id, jobId: data.jobId });
     }
-    throw err;
-  }
-  return { status: 'applied', doc };
+    return {
+      _id: id,
+      userId,
+      jobId: data.jobId,
+      date: data.date,
+      hours: data.hours,
+      allowance: data.allowance,
+      wageSnapshot: data.wageSnapshot,
+      note: data.note,
+      updatedAt: new Date(data.updatedAt),
+      deletedAt: deletedAt ? new Date(deletedAt) : null,
+      serverUpdatedAt: now,
+    };
+  });
+  return writeNewest(cols.workDays, items, {
+    notFound: (d) => new HttpError(404, 'not_found', 'Không tìm thấy ngày công', { id: d._id }),
+    duplicate: (d) =>
+      new HttpError(409, 'duplicate_day', 'Ngày này đã có một ngày công khác', { id: d._id, date: d.date }),
+  });
 }
 
 export function toApi(doc: WorkDayDoc) {

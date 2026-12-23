@@ -1,10 +1,11 @@
 import { SyncRequest } from '../schemas/index.ts';
 import { ok, parse } from '../lib/http.ts';
 import type { Router } from '../lib/router.ts';
-import { applyJobChange, jobToSyncApi } from '../services/jobs.ts';
+import { applyJobChanges, jobToSyncApi } from '../services/jobs.ts';
 import { applySettings, settingsToApi } from '../services/settings.ts';
-import { applyWeeklyHolidayPayChange, weeklyToApi } from '../services/weeklyHolidayPays.ts';
-import { userJobIds, applyWorkDayChange, toApi } from '../services/workDays.ts';
+import { applyWeeklyHolidayPayChanges, weeklyToApi } from '../services/weeklyHolidayPays.ts';
+import { userJobIds, applyWorkDayChanges, toApi } from '../services/workDays.ts';
+import type { WriteOutcome } from '../services/writeNewest.ts';
 
 const PULL_LIMIT = 2_000;
 
@@ -36,13 +37,18 @@ export function nextCursor(
   return { cursor: new Date(anyBefore && before > since.getTime() ? before : t), hasMore: true };
 }
 
-const rejectCode =(err: unknown) => (err instanceof Error && 'code' in err ? String(err.code) : 'error');
+const toResults = (changes: readonly { id: string }[], outcomes: readonly WriteOutcome<unknown>[]): Result[] =>
+  outcomes.map((o, i) => {
+    const { id } = changes[i]!;
+    return o.status === 'rejected' ? { id, status: o.status, code: o.error.code } : { id, status: o.status };
+  });
 
 /**
  * Đồng bộ hai chiều:
  * 1. App đẩy nơi làm việc, ngày công rồi 주휴수당 đã thay đổi kể từ lần trước, cùng firstOpenAt và cài đặt.
  * 2. Server trả về mọi bản ghi có serverUpdatedAt sau mốc "since",
  *    cùng serverTime để app dùng làm mốc cho lần sau.
+ * Bản "rejected" là bản có lỗi thật (trùng ngày, sai nơi làm). MongoDB lỗi thì cả gói trả 500 để app gửi lại.
  * App nhận lại có thể trùng bản mình vừa gửi; gộp theo id là được.
  */
 export function syncRoutes(r: Router): void {
@@ -51,34 +57,13 @@ export function syncRoutes(r: Router): void {
     const { cols } = deps;
 
     // Nơi làm việc trước, để ngày công trong cùng gói tham chiếu được nơi làm vừa tạo
-    const jobResults: Result[] = [];
-    for (const change of input.jobs) {
-      try {
-        jobResults.push({ id: change.id, status: (await applyJobChange(cols, userId, change)).status });
-      } catch (err) {
-        jobResults.push({ id: change.id, status: 'rejected', code: rejectCode(err) });
-      }
-    }
-
+    const jobResults = toResults(input.jobs, await applyJobChanges(cols, userId, input.jobs));
     const jobIds = await userJobIds(cols, userId);
-    const results: Result[] = [];
-    for (const change of input.workDays) {
-      try {
-        results.push({ id: change.id, status: (await applyWorkDayChange(cols, userId, change, jobIds)).status });
-      } catch (err) {
-        results.push({ id: change.id, status: 'rejected', code: rejectCode(err) });
-      }
-    }
-
-    const weeklyHolidayPayResults: Result[] = [];
-    for (const change of input.weeklyHolidayPays) {
-      try {
-        const r = await applyWeeklyHolidayPayChange(cols, userId, change, jobIds);
-        weeklyHolidayPayResults.push({ id: change.id, status: r.status });
-      } catch (err) {
-        weeklyHolidayPayResults.push({ id: change.id, status: 'rejected', code: rejectCode(err) });
-      }
-    }
+    const results = toResults(input.workDays, await applyWorkDayChanges(cols, userId, input.workDays, jobIds));
+    const weeklyHolidayPayResults = toResults(
+      input.weeklyHolidayPays,
+      await applyWeeklyHolidayPayChanges(cols, userId, input.weeklyHolidayPays, jobIds),
+    );
 
     // Giữ lần mở app sớm nhất giữa các máy, để cài lại app không bị coi là người mới.
     // Không nhận thời điểm ở tương lai (giờ máy sai), nếu không cấp quảng cáo sẽ bị tính lệch.

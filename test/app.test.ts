@@ -1,5 +1,6 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { request } from 'node:http';
 import type { Collections } from '../src/db/client.ts';
 import { config, json, startTestServer } from './helpers.ts';
 
@@ -19,6 +20,34 @@ describe('HTTP cơ bản', () => {
     const res = await fetch(`${t.base}/khong-co`);
     assert.equal(res.status, 404);
     assert.equal((await json(res)).error.code, 'not_found');
+  });
+
+  // fetch tự sửa URL trước khi gửi, nên dùng http.request để gửi nguyên văn
+  const rawGet = (path: string) =>
+    new Promise<{ status: number | undefined; body: any }>((resolve, reject) => {
+      const { hostname, port } = new URL(t.base);
+      const req = request({ hostname, port, path }, (res) => {
+        let text = '';
+        res.on('data', (c) => (text += c));
+        res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(text) }));
+      });
+      // Server không trả lời thì báo lỗi ngay, không để test treo
+      req.setTimeout(2_000, () => req.destroy(new Error(`không có phản hồi cho ${path}`)));
+      req.on('error', reject).end();
+    });
+
+  test('đường dẫn hỏng trả lỗi 4xx và server vẫn chạy', async () => {
+    for (const path of ['//', '///', '//x/health', '*']) {
+      const res = await rawGet(path);
+      assert.equal(res.status, 404, path);
+      assert.equal(res.body.error.code, 'not_found', path);
+    }
+    const bad = await rawGet('http://');
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body.error.code, 'bad_path');
+    assert.ok(bad.body.requestId);
+
+    assert.equal((await rawGet('/health?x=1')).status, 200);
   });
 
   test('sai phương thức trả 405 kèm header Allow', async () => {
@@ -108,12 +137,19 @@ describe('Xác thực', () => {
     assert.equal((await refresh(accessToken)).status, 401);
   });
 
-  test('giới hạn số lần gọi đăng nhập', async () => {
-    // Giới hạn trong test là 3 lần/phút, hai test trên đã dùng 2 lần
-    const res1 = await refresh('xxxxxxxxxxxx');
-    const res2 = await refresh('xxxxxxxxxxxx');
-    assert.equal(res1.status, 401);
-    assert.equal(res2.status, 429);
+  test('giới hạn số lần đăng nhập; refresh và logout cùng IP không bị tính vào', async () => {
+    const post = async (path: string, body: unknown) =>
+      (await fetch(`${t.base}${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })).status;
+    // Giới hạn trong test là 3 lần/phút; Google chưa cấu hình nên trả 503 khi chưa vượt giới hạn
+    const login = () => post('/v1/auth/google', { idToken: 'x'.repeat(40) });
+    for (let i = 0; i < 5; i++) assert.equal((await refresh('xxxxxxxxxxxx')).status, 401);
+    assert.deepEqual([await login(), await login(), await login(), await login()], [503, 503, 503, 429]);
+    assert.equal((await refresh('xxxxxxxxxxxx')).status, 401);
+    assert.equal(await post('/v1/auth/logout', { refreshToken: 'xxxxxxxxxxxx' }), 204);
   });
 });
 

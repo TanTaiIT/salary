@@ -351,7 +351,7 @@
           "Đăng nhập"
         ],
         "summary": "Đổi refresh token lấy cặp token mới (xoay vòng)",
-        "description": "Gửi lại token đã dùng thì mọi phiên của người dùng bị thu hồi.",
+        "description": "Không nhận được phản hồi thì gửi lại token cũ trong vòng 60 giây. Gửi lại muộn hơn thì mọi phiên của người dùng bị thu hồi.",
         "security": [],
         "requestBody": {
           "required": true,
